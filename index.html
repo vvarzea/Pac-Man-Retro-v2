@@ -1,0 +1,429 @@
+<!DOCTYPE html>
+<html lang="pt">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Pac-Man Retro – Professora Vanda Várzea</title>
+
+<style>
+body{
+  margin:0;
+  font-family:Poppins,sans-serif;
+  background:#0b1020;
+  display:flex;
+  justify-content:center;
+  padding:20px;
+  overscroll-behavior:none;
+}
+.retro{
+  max-width:1200px;
+  width:100%;
+  background:#111827;
+  border-radius:18px;
+  padding:18px;
+}
+h1,p{text-align:center;color:#e5e7eb;margin:6px}
+#wrap{display:flex;gap:20px;justify-content:center;flex-wrap:wrap}
+canvas{
+  background:#020617;
+  border-radius:12px;
+  touch-action:none;
+}
+#panel{
+  width:300px;
+  background:#020617;
+  border-radius:12px;
+  padding:12px;
+  color:#e5e7eb;
+}
+button{
+  width:100%;
+  padding:10px;
+  margin-bottom:6px;
+  font-weight:800;
+  border:none;
+  border-radius:8px;
+  cursor:pointer;
+}
+.start{background:#22c55e}
+.easy{background:#16a34a}
+.pause{background:#38bdf8}
+.sound{background:#a855f7}
+.reset{background:#f97316}
+#powerWrap{background:#020617;height:8px;border-radius:6px;overflow:hidden}
+#powerBar{height:8px;width:0%;background:#3b82f6}
+</style>
+</head>
+
+<body>
+<div class="retro">
+<h1>PAC-MAN RETRO</h1>
+<p>Professora: <strong>Vanda Várzea</strong></p>
+
+<div id="wrap">
+<canvas id="game" width="672" height="480"></canvas>
+
+<div id="panel">
+<button class="start" onclick="startGame()">▶ Começar</button>
+<button class="easy" onclick="toggleEasy(this)">🟢 Modo Fácil</button>
+<button class="pause" id="pauseBtn" onclick="togglePause()">⏸ Pausa</button>
+<button class="sound" onclick="toggleSound()">🔊 Som</button>
+<button class="reset" onclick="startGame()">⟳ Reiniciar</button>
+
+<p>⭐ Pontos: <span id="score">0</span></p>
+<p>🧩 Nível: <span id="level">1</span></p>
+<p>👻 Fantasmas: <span id="ghostsN">0</span></p>
+<p>❤️ Vidas: <span id="lives">❤️❤️❤️</span></p>
+<p id="status"></p>
+<div id="powerWrap"><div id="powerBar"></div></div>
+</div>
+</div>
+</div>
+
+<script>
+/* ========= SOM ========= */
+let audioCtx=null, soundOn=true;
+function beep(f,d,v=0.05,w=0){
+  if(!soundOn) return;
+  if(!audioCtx) audioCtx=new (AudioContext||webkitAudioContext)();
+  const t=audioCtx.currentTime+w;
+  const o=audioCtx.createOscillator(), g=audioCtx.createGain();
+  o.type="square"; o.frequency.setValueAtTime(f,t);
+  g.gain.setValueAtTime(v,t);
+  o.connect(g); g.connect(audioCtx.destination);
+  o.start(t); o.stop(t+d/1000);
+}
+const sDot=()=>beep(900,30);
+const sEatGhost=()=>beep(1200,80);
+const sLoseLife=()=>{beep(784,120);beep(659,160,0.05,0.15);}
+
+/* ========= CANVAS ========= */
+const canvas=document.getElementById("game");
+const ctx=canvas.getContext("2d");
+const TILE=24, COLS=28, ROWS=20;
+
+/* ========= ESTADO ========= */
+let score=0, level=1, lives=3;
+let running=false, paused=false;
+let easyMode=true;
+let stepMs=220;
+let gameTimer=null;
+
+/* POWER */
+let power=false, powerEnd=0, powerBlink=false;
+const POWER_TIME=7000, POWER_WARNING=2000;
+
+/* MAPA */
+const BASE=[
+"1111111111111111111111111111",
+"1000000000110000000000000001",
+"1011111110110111111111111101",
+"1000000010000001000000000001",
+"1011111011111111011111011101",
+"1000001010000000010001010001",
+"1111101010111111010101011111",
+"1000000010100000010100000001",
+"1011111110101111110101111101",
+"1000000000001000000000000001",
+"1011111111101110111111111101",
+"1000000000000000000000000001",
+"1111101111110111111110111111",
+"1000101000000100000000100001",
+"1011101011111101111110101111",
+"1000000010000001000000000001",
+"1011111110110111111111111101",
+"1000000000110000000000000001",
+"1111111111111111111111111111",
+"1111111111111111111111111111"
+].map(r=>r.split("").map(Number));
+
+let map=[];
+const pac={x:1,y:15,px:1,py:15,dir:{x:1,y:0},next:{x:1,y:0},mouth:0};
+let ghosts=[];
+let fruit=false;
+const COLORS=["#ef4444","#ec4899","#38bdf8","#fb923c"];
+
+/* ========= UTIL ========= */
+function clampHUD(){
+  document.getElementById("score").textContent=score;
+  document.getElementById("level").textContent=level;
+  document.getElementById("lives").textContent="❤️".repeat(Math.max(0,lives));
+}
+
+function endGame(){
+  running=false;
+  paused=false;
+  if(gameTimer){ clearTimeout(gameTimer); gameTimer=null; }
+  document.getElementById("status").textContent="💥 Fim do jogo! Carrega em Reiniciar.";
+  document.getElementById("pauseBtn").textContent="⏸ Pausa";
+}
+
+/* ========= SETUP ========= */
+function buildMap(){
+  map=BASE.map(r=>r.slice());
+  for(let y=0;y<ROWS;y++)
+    for(let x=0;x<COLS;x++)
+      if(map[y][x]===0) map[y][x]=2; // dots
+  map[15][1]=0; // posição inicial sem dot
+}
+
+function setupLevel(){
+  buildMap();
+
+  pac.x=1; pac.y=15; pac.px=1; pac.py=15;
+  pac.dir={x:1,y:0}; pac.next={x:1,y:0};
+  pac.mouth=0;
+
+  fruit=false;
+  power=false; powerBlink=false;
+  document.getElementById("powerBar").style.width="0%";
+
+  const n = easyMode ? 3 : 4;
+
+  // ✅ corrigido: y:18 era parede; y:17 é corredor livre
+  const spawns=[
+    {x:1,y:1},
+    {x:26,y:1},
+    {x:1,y:17},
+    {x:26,y:17}
+  ];
+
+  ghosts=[];
+  for(let i=0;i<n;i++){
+    const s=spawns[i];
+    ghosts.push({x:s.x,y:s.y,px:s.x,py:s.y,dir:{x:1,y:0},color:COLORS[i]});
+  }
+
+  document.getElementById("ghostsN").textContent=n;
+  stepMs = easyMode ? 220 : 160;
+}
+
+/* ========= MOVIMENTO ========= */
+function isWall(x,y){
+  // ✅ evita erros fora do mapa
+  if(x<0 || x>=COLS || y<0 || y>=ROWS) return true;
+  return map[y][x]===1;
+}
+function setDir(dx,dy){ pac.next={x:dx,y:dy}; }
+
+function movePac(){
+  pac.px=pac.x; pac.py=pac.y;
+
+  const nx=pac.x+pac.next.x, ny=pac.y+pac.next.y;
+  if(!isWall(nx,ny)) pac.dir={...pac.next};
+
+  const mx=pac.x+pac.dir.x, my=pac.y+pac.dir.y;
+  if(isWall(mx,my)) return;
+
+  pac.x=mx; pac.y=my;
+  pac.mouth=(pac.mouth+1)%6;
+
+  if(map[my][mx]===2){
+    map[my][mx]=0; score+=10; sDot();
+    if(score>0 && score%250===0 && !fruit){
+      map[10][13]=3; fruit=true;
+    }
+  }
+  if(map[my][mx]===3){
+    map[my][mx]=0; fruit=false;
+    power=true; powerEnd=Date.now()+POWER_TIME;
+    document.getElementById("powerBar").style.width="100%";
+  }
+}
+
+function moveGhost(g){
+  g.px=g.x; g.py=g.y;
+
+  const dirs=[{x:1,y:0},{x:-1,y:0},{x:0,y:1},{x:0,y:-1}];
+  let best=null, bestScore=power?-Infinity:Infinity;
+
+  dirs.forEach(d=>{
+    const nx=g.x+d.x, ny=g.y+d.y;
+    if(isWall(nx,ny)) return;
+    if(d.x===-g.dir.x && d.y===-g.dir.y) return;
+
+    const dist=Math.abs(nx-pac.x)+Math.abs(ny-pac.y);
+    if(power ? dist>bestScore : dist<bestScore){
+      bestScore=dist; best=d;
+    }
+  });
+
+  if(!best){
+    const options=dirs.filter(d=>!isWall(g.x+d.x,g.y+d.y));
+    best = options.length ? options[Math.floor(Math.random()*options.length)] : {x:0,y:0};
+  }
+
+  g.x+=best.x; g.y+=best.y; g.dir=best;
+}
+
+function resetAfterHit(){
+  // evita "cadeia" de colisões imediatas
+  power=false; powerBlink=false;
+  document.getElementById("powerBar").style.width="0%";
+  setupLevel();
+}
+
+function collide(){
+  ghosts.forEach(g=>{
+    const same=(g.x===pac.x && g.y===pac.y);
+    const crossed=(g.x===pac.px && g.y===pac.py && g.px===pac.x && g.py===pac.y);
+
+    if(same || crossed){
+      if(power){
+        score+=200; sEatGhost();
+        g.x=13; g.y=9;
+      }else{
+        lives--; sLoseLife();
+        clampHUD();
+        if(lives<=0){
+          endGame();
+          return;
+        }
+        resetAfterHit();
+      }
+    }
+  });
+}
+
+/* ========= DESENHO ========= */
+function draw(){
+  ctx.clearRect(0,0,672,480);
+
+  for(let y=0;y<ROWS;y++)
+    for(let x=0;x<COLS;x++){
+      if(map[y][x]===1){
+        ctx.fillStyle="#1e40af";
+        ctx.fillRect(x*TILE,y*TILE,TILE,TILE);
+      }
+      if(map[y][x]===2){
+        ctx.fillStyle="#e5e7eb";
+        ctx.beginPath();
+        ctx.arc(x*TILE+12,y*TILE+12,3,0,Math.PI*2);
+        ctx.fill();
+      }
+      if(map[y][x]===3){
+        ctx.fillStyle="#ef4444";
+        ctx.beginPath();
+        ctx.arc(x*TILE+8,y*TILE+14,5,0,Math.PI*2);
+        ctx.arc(x*TILE+16,y*TILE+14,5,0,Math.PI*2);
+        ctx.fill();
+      }
+    }
+
+  let ang=0;
+  if(pac.dir.x===-1) ang=Math.PI;
+  if(pac.dir.y===1) ang=Math.PI/2;
+  if(pac.dir.y===-1) ang=-Math.PI/2;
+  const mouth=pac.mouth<3?0.4:0.15;
+
+  ctx.fillStyle="#facc15";
+  ctx.beginPath();
+  ctx.moveTo(pac.x*TILE+12,pac.y*TILE+12);
+  ctx.arc(pac.x*TILE+12,pac.y*TILE+12,10,ang+mouth,ang+Math.PI*2-mouth);
+  ctx.fill();
+
+  ghosts.forEach(g=>{
+    const gx=g.x*TILE+12, gy=g.y*TILE+12;
+    ctx.fillStyle=power?(powerBlink?"#fff":"#3b82f6"):g.color;
+    ctx.beginPath(); ctx.arc(gx,gy,10,0,Math.PI*2); ctx.fill();
+
+    ctx.fillStyle="#fff";
+    ctx.beginPath(); ctx.arc(gx-4,gy-3,3,0,Math.PI*2); ctx.fill();
+    ctx.beginPath(); ctx.arc(gx+4,gy-3,3,0,Math.PI*2); ctx.fill();
+
+    ctx.fillStyle="#020617";
+    ctx.beginPath();
+    ctx.arc(gx-4+g.dir.x*1.5,gy-3+g.dir.y*1.5,1.5,0,Math.PI*2);
+    ctx.arc(gx+4+g.dir.x*1.5,gy-3+g.dir.y*1.5,1.5,0,Math.PI*2);
+    ctx.fill();
+  });
+}
+
+/* ========= LOOP ========= */
+function loop(){
+  if(!running || paused) return;
+
+  if(power){
+    const left=powerEnd-Date.now();
+    powerBlink = left<POWER_WARNING && Math.floor(left/250)%2===0;
+    document.getElementById("powerBar").style.width=Math.max(0,left/POWER_TIME*100)+"%";
+    if(left<=0){power=false;powerBlink=false; document.getElementById("powerBar").style.width="0%";}
+  }
+
+  movePac();
+  ghosts.forEach(moveGhost);
+  collide();
+  draw();
+  clampHUD();
+
+  if(running) gameTimer=setTimeout(loop,stepMs);
+}
+
+/* ========= CONTROLOS ========= */
+window.addEventListener("keydown",e=>{
+  if(!running) return;
+  if(e.key==="ArrowLeft") setDir(-1,0);
+  if(e.key==="ArrowRight") setDir(1,0);
+  if(e.key==="ArrowUp") setDir(0,-1);
+  if(e.key==="ArrowDown") setDir(0,1);
+});
+
+let sx=0,sy=0,pid=null;
+canvas.addEventListener("pointerdown",e=>{
+  if(!running) return;
+  e.preventDefault();
+  pid=e.pointerId;
+  canvas.setPointerCapture(pid);
+  sx=e.clientX; sy=e.clientY;
+},{passive:false});
+
+canvas.addEventListener("pointerup",e=>{
+  if(!running) return;
+  if(pid!==e.pointerId) return;
+  e.preventDefault();
+  const dx=e.clientX-sx, dy=e.clientY-sy;
+
+  if(Math.abs(dx)>Math.abs(dy)){
+    if(dx>20) setDir(1,0);
+    else if(dx<-20) setDir(-1,0);
+  }else{
+    if(dy>20) setDir(0,1);
+    else if(dy<-20) setDir(0,-1);
+  }
+  pid=null;
+},{passive:false});
+
+/* ========= BOTÕES ========= */
+function startGame(){
+  if(gameTimer){ clearTimeout(gameTimer); gameTimer=null; }
+  running=false; paused=false;
+
+  score=0; level=1;
+  lives=easyMode?5:3;
+
+  document.getElementById("status").textContent="";
+  document.getElementById("pauseBtn").textContent="⏸ Pausa";
+
+  setupLevel();
+  clampHUD();
+
+  running=true;
+  loop();
+}
+
+function togglePause(){
+  if(!running) return;
+  paused=!paused;
+  document.getElementById("pauseBtn").textContent = paused ? "▶ Continuar" : "⏸ Pausa";
+  if(!paused) loop();
+}
+function toggleSound(){soundOn=!soundOn;}
+
+function toggleEasy(btn){
+  easyMode=!easyMode;
+  btn.textContent = easyMode ? "🟢 Modo Fácil" : "🟡 Modo Normal";
+  startGame();
+}
+</script>
+</body>
+</html>
